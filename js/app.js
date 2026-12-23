@@ -2365,7 +2365,7 @@ const App = {
       coeff: 1,
       docDate: new Date(),
     };
-    App.binData = { legalAddress: null, govParticipation: null, loading: true };
+    App.binData = { legalAddress: null, govParticipation: null, gov: null, loading: true };
     App.statgov = { loading: true, found: null };
     // Первый рендер: панель «Полный профиль компании» с «(поиск...)».
     App._refreshDerivedData();
@@ -3464,11 +3464,14 @@ const App = {
     // Loading-флаг: чтобы preview мог показать «(поиск...)» только пока запрос
     // реально в полёте. По завершении (успех/ошибка) переключается в false —
     // и preview покажет «—» / «не определено» если данных не нашлось.
-    App.binData = { legalAddress: null, govParticipation: null, loading: true };
+    App.binData = { legalAddress: null, govParticipation: null, gov: null, loading: true };
     App.showPreview();
 
     try {
-      const resp = await fetch(App.WORKER_URL + '?bin=' + bin);
+      // full=1 — реестр e-Qazyna (esepte) отдаёт долю гос. участия и разделы
+      // карточки. Одиночная проверка их показывает, пакетной они не нужны —
+      // там хватает вердикта «найден / не найден» за один запрос.
+      const resp = await fetch(App.WORKER_URL + '?bin=' + bin + '&full=1');
       if (!resp.ok) throw new Error('Worker returned ' + resp.status);
 
       const data = await resp.json();
@@ -3480,6 +3483,9 @@ const App = {
 
       // Gov participation from e-Qazyna
       if (data.gov) {
+        // Полный ответ реестра — его показывает досье карточкой «все поля»
+        // (доля, РНН, ОКПО, ОПФ, КФС, отрасли, адрес, руководитель).
+        App.binData.gov = data.gov;
         if (data.gov.found === false) {
           App.binData.govParticipation = 'Нет';
         } else if (data.gov.share) {

@@ -495,10 +495,21 @@ const Dossier = {
       sg: (side === 'insurer' ? r.statgov : r.statgovContr) || Dossier._sg.get(id) || null,
       sgPending: r.statgovStatus === 'loading' || r.statgovStatus === 'pending',
       kyc: pick(r.kyc, Dossier._kyc.get(id)) || null,
-      gov: pick(r.egov, Dossier._gov.get(id)) || null,
+      gov: Dossier._govOf(isInsurer ? r.egov : null, id),
       egovRaw: Dossier._egovRawOf(id),
       statsnet: null,
     };
+  },
+
+  // Гос. участие: пакетная проверка кладёт на строку КРАТКИЙ вердикт (один
+  // запрос, без карточки), а досье догружает ПОЛНУЮ карточку в свой кэш.
+  // Полная всегда приоритетнее — иначе ctx брал бы краткую запись строки,
+  // она вечно «неполная», и _enrich перезапрашивал бы карточку на каждой
+  // перерисовке (ровно тот поток запросов, против которого есть _miss).
+  _govOf(rowGov, id) {
+    const cached = Dossier._gov.get(id) || null;
+    if (cached && cached.full) return cached;
+    return rowGov || cached || null;
   },
 
   _ctxSingle() {
@@ -509,8 +520,19 @@ const Dossier = {
     // («Нет» / доля / «Да (доля не определена)») — приводим к форме e-Qazyna.
     const bd = (typeof App !== 'undefined' && App.binData) || null;
     const govTxt = bd && !bd.loading ? bd.govParticipation : null;
-    const gov = govTxt == null ? (Dossier._gov.get(id) || null)
-      : { status: 'done', found: govTxt !== 'Нет', share: /^\d/.test(String(govTxt)) ? String(govTxt) : null };
+    // Одиночная проверка ходит в воркер с full=1, поэтому в binData.gov лежит
+    // вся карточка реестра (доля, РНН, ОКПО, отрасли, адрес, руководитель) —
+    // показываем её, а готовая строка govParticipation остаётся запасным
+    // вариантом для кейсов, восстановленных из старого кэша.
+    const raw = bd && !bd.loading ? bd.gov : null;
+    const gov = raw
+      ? { status: 'done', found: !!raw.found, share: raw.share || null,
+          name: raw.name || null, objStatus: raw.status || null,
+          objectId: raw.objectId || null,
+          extra: Array.isArray(raw.extra) ? raw.extra : null, full: !!raw.full }
+      : (bd && bd.loading ? { status: 'loading' }
+        : (govTxt == null ? (Dossier._gov.get(id) || null)
+          : { status: 'done', found: govTxt !== 'Нет', share: /^\d/.test(String(govTxt)) ? String(govTxt) : null }));
     return {
       id,
       role: 'Проверка контрагента',
@@ -564,9 +586,18 @@ const Dossier = {
       try { const d = await StatGovClient.lookupKyc(id); Dossier._kyc.set(id, d); ctx.kyc = d; return true; }
       catch (e) { ctx.kyc = { error: (e && e.message) || 'ошибка' }; return false; }
     });
-    // e-Qazyna — через Cloudflare-воркер, мост не нужен.
-    run('gov', !ctx.gov && typeof BatchAR !== 'undefined', async () => {
-      const d = await BatchAR._lookupEgov(id);
+    // Реестр e-Qazyna (esepte) — через Cloudflare-воркер, мост не нужен.
+    // Досье просит full=1: пакетная проверка берёт из портала только вердикт
+    // «найден / не найден» (один запрос на строку), а здесь нужна вся карточка
+    // — доля гос. участия, РНН, ОКПО, отрасли, адрес, руководитель. Поэтому
+    // условие не просто «данных нет», а «нет ПОЛНЫХ данных»: строку, уже
+    // проверенную пакетом, догружаем.
+    // status:'loading' — запрос реестра уже в полёте на стороне приложения
+    // (одиночная проверка БИН тоже ходит с full=1). Своего не шлём, иначе на
+    // один ввод БИН уходит два прохода по карточке портала.
+    run('gov', typeof BatchAR !== 'undefined'
+      && !(ctx.gov && (ctx.gov.full || ctx.gov.found === false || ctx.gov.status === 'loading')), async () => {
+      const d = await BatchAR._lookupEgov(id, { full: true });
       Dossier._gov.set(id, d); ctx.gov = d;
       return !!(d && d.status !== 'error');
     });

@@ -136,17 +136,23 @@ const BatchAR = {
     return parts[1] === '00' ? intPart : intPart + ',' + parts[1];
   },
 
-  // Лукап гос. участия через e-Qazyna (Cloudflare-воркер). Возвращает
+  // Лукап гос. участия через реестр e-Qazyna (Cloudflare-воркер). Возвращает
   // { status, found, share }. Логика: само НАЛИЧИЕ компании в реестре e-Qazyna
   // означает гос. участие (Да) — даже если доля 0,000%. Не найден по БИН/ИИН —
   // значит НЕ гос. участник (Нет). Долю в UI НЕ показываем (только Да/Нет) —
   // она нужна лишь чтобы вывести «найден» при отсутствии явного gov.found.
   // Не блокирует генерацию.
-  async _lookupEgov(bin) {
+  //
+  // opts.full — догрузить разделы карточки (доля, РНН, ОКПО, ОПФ, КФС, отрасли,
+  // даты госрегистрации, адрес, руководитель). Это +5 запросов к порталу на
+  // КАЖДУЮ найденную строку, поэтому пакетная проверка идёт БЕЗ него: ей нужен
+  // только вердикт, и он берётся одним поиском. Запрашивает досье.
+  async _lookupEgov(bin, opts = {}) {
     const url = (typeof App !== 'undefined' && App.WORKER_URL) ? App.WORKER_URL : null;
     if (!url) return { status: 'error', found: null, share: null };
     try {
-      const resp = await fetch(url + '?bin=' + encodeURIComponent(bin));
+      const resp = await fetch(url + '?bin=' + encodeURIComponent(bin)
+        + (opts.full ? '&full=1' : ''));
       if (!resp.ok) throw new Error('worker ' + resp.status);
       const data = await resp.json();
       const gov = data && data.gov;
@@ -162,7 +168,10 @@ const BatchAR = {
       // № и даты госрегистрации, блокировка, орган гос. управления, отрасли).
       return { status: 'done', found, share, name: gov.name || null,
         objStatus: gov.status || null, objectId: gov.objectId || null,
-        extra: Array.isArray(gov.extra) ? gov.extra : null };
+        extra: Array.isArray(gov.extra) ? gov.extra : null,
+        // Признак «карточка догружена» — досье по нему решает, нужно ли
+        // перезапросить строку, проверенную пакетом без full.
+        full: !!gov.full };
     } catch (e) {
       return { status: 'error', found: null, share: null };
     }
